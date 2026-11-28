@@ -1,6 +1,7 @@
 
 from flask import Flask, jsonify
 from pymongo.errors import PyMongoError
+from flask_cors import CORS
 
 from config import Config
 from extensions import init_db
@@ -11,6 +12,8 @@ from admin.admin import admin_bp
 from users.users import users_bp
 from auth.auth import auth_bp
 from reviews.reviews import reviews_bp
+from auth.password_reset import password_reset_bp
+
 
 
 # Create the Flask application
@@ -19,13 +22,20 @@ app = Flask(__name__)
 # Load application configuration
 app.config.from_object(Config)
 
+# Allow the Angular frontend to access the API
+CORS(app, resources={
+    r"/api/.*": {"origins": "http://localhost:4200"}
+})
+
 # Register application Blueprints
 app.register_blueprint(rooms_bp)
 app.register_blueprint(bookings_bp)
 app.register_blueprint(admin_bp)
 app.register_blueprint(users_bp)
 app.register_blueprint(auth_bp)
+app.register_blueprint(password_reset_bp)
 app.register_blueprint(reviews_bp)
+
 
 # Initialise the shared MongoDB connection
 db = init_db(app)

@@ -181,6 +181,7 @@ def login_user():
         now = datetime.now(timezone.utc)
         token = jwt.encode({
             "user_id": user["user_id"],
+            "pwd_v": user["account"]["authentication"].get("password_version", 0),
             "jti": secrets.token_hex(16),
             "iat": now,
             "exp": now + timedelta(minutes=30)

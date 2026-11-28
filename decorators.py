@@ -38,6 +38,12 @@ def token_required(f):
                 return jsonify({"message": "Account is unavailable"}), 401
 
             authentication = user.get("account", {}).get("authentication", {})
+
+            if payload.get("pwd_v", 0) != authentication.get("password_version", 0):
+                return jsonify({
+                    "message": "Session expired after password change"
+                }), 401
+
             if token_id in authentication.get("revoked_jtis", []):
                 return jsonify({"message": "Token has been revoked"}), 401
 
