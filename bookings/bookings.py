@@ -10,6 +10,50 @@ from decorators import token_required, admin_required, can_manage_booking
 
 bookings_bp = Blueprint("bookings", __name__)
 
+
+# Get bookings belonging to the logged-in customer
+@bookings_bp.route(
+    "/api/v1.0/bookings/my",
+    methods=["GET"]
+)
+@token_required
+def get_my_bookings():
+
+    current_user_id = g.current_user["user_id"]
+
+    my_bookings = []
+
+    booking_groups = extensions.db.Bookings.find(
+        {"rooms.months.bookings.user_id": current_user_id},
+        {"_id": 0}
+    )
+
+    for group in booking_groups:
+        for room in group.get("rooms", []):
+            for month in room.get("months", []):
+                for booking in month.get("bookings", []):
+
+                    # Only return the current customer's bookings
+                    if booking.get("user_id") != current_user_id:
+                        continue
+
+                    booking_data = booking.copy()
+
+                    booking_data["room_id"] = room["room_id"]
+                    booking_data["room_number"] = room["room_number"]
+                    booking_data["room_type"] = group["room_type"]
+
+                    my_bookings.append(booking_data)
+
+    # Show the most recent check-in dates first
+    my_bookings.sort(
+        key=lambda booking: booking["reservation"]["stay"]["check_in"],
+        reverse=True
+    )
+
+    return jsonify(my_bookings), 200
+
+
 # Get all bookings
 @bookings_bp.route("/api/v1.0/bookings", methods=["GET"])
 @admin_required
@@ -317,6 +361,12 @@ def update_booking(booking_id):
                         return jsonify({
                             "message": "You are not allowed to update this booking"
                         }), 403
+
+                    # Only confirmed bookings can be updated
+                    if booking["reservation"].get("status") != "confirmed":
+                        return jsonify({
+                            "message": "Only confirmed bookings can be updated"
+                        }), 409
 
                     # Check for overlapping active bookings
                     for other_month in room["months"]:
