@@ -13,6 +13,21 @@ from decorators import token_required
 
 auth_bp = Blueprint("auth", __name__)
 
+TOKEN_LIFETIME_MINUTES = 30
+
+
+def create_access_token(user):
+    """Issue a signed JWT for a user (also used after a password change)."""
+    now = datetime.now(timezone.utc)
+
+    return jwt.encode({
+        "user_id": user["user_id"],
+        "pwd_v": user["account"]["authentication"].get("password_version", 0),
+        "jti": secrets.token_hex(16),
+        "iat": now,
+        "exp": now + timedelta(minutes=TOKEN_LIFETIME_MINUTES)
+    }, current_app.config["SECRET_KEY"], algorithm="HS256")
+
 
 # Register a new customer account
 @auth_bp.route("/api/v1.0/register", methods=["POST"])
@@ -178,20 +193,13 @@ def login_user():
         if not current_app.config.get("SECRET_KEY"):
             return jsonify({"message": "Authentication is not configured"}), 503
 
-        now = datetime.now(timezone.utc)
-        token = jwt.encode({
-            "user_id": user["user_id"],
-            "pwd_v": user["account"]["authentication"].get("password_version", 0),
-            "jti": secrets.token_hex(16),
-            "iat": now,
-            "exp": now + timedelta(minutes=30)
-        }, current_app.config["SECRET_KEY"], algorithm="HS256")
+        token = create_access_token(user)
 
         return jsonify({
             "message": "Login successful",
             "token": token,
             "token_type": "JWT",
-            "expires_in_minutes": 30,
+            "expires_in_minutes": TOKEN_LIFETIME_MINUTES,
             "user": {
                 "user_id": user["user_id"],
                 "first_name": user["profile"]["personal_details"]["first_name"],

@@ -4,35 +4,146 @@ from pymongo.errors import PyMongoError
 import secrets
 import extensions
 import json
-from decorators import token_required, admin_required
+from decorators import token_required
+import helpers
 
 reviews_bp = Blueprint("reviews", __name__)
 
 
 
+REVIEW_SORTS = {
+    "newest": ("review_management.created_at", -1),
+    "oldest": ("review_management.created_at", 1),
+    "highest": ("review_details.rating.overall", -1),
+    "lowest": ("review_details.rating.overall", 1)
+}
+
+
+def average(values):
+    return round(sum(values) / len(values), 1) if values else None
+
+
 # Get published reviews for a specific room
+# Optional: ?sort=newest|oldest|highest|lowest, ?min_rating=1-5,
+#           ?page=&per_page= (default 1 / 5)
 @reviews_bp.route("/api/v1.0/rooms/<int:room_id>/reviews", methods=["GET"])
 def get_room_reviews(room_id):
+    """Return room reviews and ratings without breaking the original Angular page.
 
-    # Check whether the room exists
-    room = extensions.db.rooms.find_one({
-        "room_category.rooms.room_id": room_id
-    })
+    Without ?page or ?per_page, return all matching published reviews.
+    With pagination parameters, return the requested slice and page metadata.
+    All reads are performed on the existing Reviews collection.
+    """
+    try:
+        room = extensions.db.rooms.find_one({
+            "room_category.rooms.room_id": room_id
+        })
+    except PyMongoError:
+        return jsonify({"message": "Database error while finding room"}), 503
 
     if room is None:
         return jsonify({"message": "Room not found"}), 404
 
-    # Retrieve published reviews for this room
-    reviews = list(extensions.db.Reviews.find(
-        {
-            "room_id": room_id,
-            "review_management.status": "published"
-        },
-        {"_id": 0}
-    ))
+    sort = request.args.get("sort", "newest")
+    if sort not in REVIEW_SORTS:
+        return jsonify({"message": "Invalid sort option"}), 400
+
+    try:
+        min_rating = helpers.parse_int_arg(request.args, "min_rating")
+        use_pagination = helpers.wants_pagination(request.args)
+        if use_pagination:
+            page, per_page = helpers.parse_pagination(
+                request.args, default_size=5
+            )
+    except helpers.ValidationError as error:
+        return jsonify({"message": str(error)}), 400
+
+    if min_rating is not None and min_rating > 5:
+        return jsonify({"message": "min_rating must be between 1 and 5"}), 400
+
+    base_query = {
+        "room_id": room_id,
+        "review_management.status": "published"
+    }
+    filtered_query = dict(base_query)
+    if min_rating is not None:
+        filtered_query["review_details.rating.overall"] = {"$gte": min_rating}
+
+    field, direction = REVIEW_SORTS[sort]
+    try:
+        # Summary always reflects ALL published reviews, even when filtering.
+        all_reviews = list(extensions.db.Reviews.find(base_query, {"_id": 0}))
+        total_filtered = extensions.db.Reviews.count_documents(filtered_query)
+        cursor = extensions.db.Reviews.find(filtered_query, {"_id": 0}).sort(
+            [(field, direction), ("review_id", -1)]
+        )
+        if use_pagination:
+            cursor = cursor.skip((page - 1) * per_page).limit(per_page)
+        reviews = list(cursor)
+    except PyMongoError:
+        return jsonify({"message": "Database error while fetching reviews"}), 503
+
+    def scores(category):
+        values = []
+        for review in all_reviews:
+            rating = review.get("review_details", {}).get("rating", {})
+            value = (rating.get("overall") if category == "overall"
+                     else rating.get("categories", {}).get(category))
+            if type(value) in (int, float):
+                values.append(value)
+        return values
+
+    overall_scores = scores("overall")
+    summary = {
+        "average_overall": average(overall_scores),
+        "average_cleanliness": average(scores("cleanliness")),
+        "average_comfort": average(scores("comfort")),
+        "average_service": average(scores("service")),
+        "rating_breakdown": {
+            str(star): sum(value == star for value in overall_scores)
+            for star in range(5, 0, -1)
+        }
+    }
+
+    response = {
+        "room_id": room_id,
+        "total_reviews": len(all_reviews),
+        "summary": summary,
+        "reviews": reviews
+    }
+
+    if use_pagination:
+        response.update({
+            "page": page,
+            "per_page": per_page,
+            "total": total_filtered,
+            "pages": max(1, -(-total_filtered // per_page))
+        })
+
+    return jsonify(response), 200
+
+
+# Get the logged-in customer's own reviews (any status)
+@reviews_bp.route("/api/v1.0/user/reviews", methods=["GET"])
+@token_required
+def get_my_reviews():
+
+    reviews = list(
+        extensions.db.Reviews.find(
+            {"user_id": g.current_user["user_id"]},
+            {"_id": 0}
+        ).sort("review_management.created_at", -1)
+    )
+
+    # Add the room number and type so the page can show them
+    for review in reviews:
+        room = helpers.find_room(extensions.db, review["room_id"])
+
+        if room:
+            review["room_number"] = room["room_number"]
+            review["room_type"] = room["room_type"]
 
     return jsonify({
-        "room_id": room_id,
         "total_reviews": len(reviews),
         "reviews": reviews
     }), 200

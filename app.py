@@ -1,4 +1,3 @@
-
 from flask import Flask, jsonify
 from pymongo.errors import PyMongoError
 from flask_cors import CORS
@@ -13,6 +12,7 @@ from users.users import users_bp
 from auth.auth import auth_bp
 from reviews.reviews import reviews_bp
 from auth.password_reset import password_reset_bp
+from auth.google_auth import google_auth_bp
 
 
 
@@ -22,9 +22,10 @@ app = Flask(__name__)
 # Load application configuration
 app.config.from_object(Config)
 
-# Allow the Angular frontend to access the API
+# Allow the Angular frontend to access the API.
+# FRONTEND_URL may hold several comma-separated origins.
 CORS(app, resources={
-    r"/api/.*": {"origins": "http://localhost:4200"}
+    r"/api/.*": {"origins": app.config["CORS_ORIGINS"]}
 })
 
 # Register application Blueprints
@@ -34,6 +35,7 @@ app.register_blueprint(admin_bp)
 app.register_blueprint(users_bp)
 app.register_blueprint(auth_bp)
 app.register_blueprint(password_reset_bp)
+app.register_blueprint(google_auth_bp)
 app.register_blueprint(reviews_bp)
 
 
@@ -69,31 +71,23 @@ def health_check():
         }), 503
 
 
-# Temporary endpoint to test reading MongoDB data
-@app.route("/api/v1.0/database-test", methods=["GET"])
-def database_test():
-    try:
-        room_document = db.rooms.find_one(
-            {},
-            {"_id": 0}
-        )
+# Return JSON (not HTML) for common errors so the Angular app can
+# always read error.error.message
+@app.errorhandler(404)
+def not_found(error):
+    return jsonify({"message": "Resource not found"}), 404
 
-        if room_document is None:
-            return jsonify({
-                "message": "No room documents found"
-            }), 404
 
-        return jsonify({
-            "message": "Successfully retrieved MongoDB data",
-            "data": room_document
-        }), 200
+@app.errorhandler(405)
+def method_not_allowed(error):
+    return jsonify({"message": "Method not allowed"}), 405
 
-    except PyMongoError:
-        return jsonify({
-            "message": "Database query failed"
-        }), 503
+
+@app.errorhandler(500)
+def server_error(error):
+    return jsonify({"message": "Unexpected server error"}), 500
 
 
 # Start Flask server
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=app.config["DEBUG"])

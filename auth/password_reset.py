@@ -152,10 +152,11 @@ def forgot_password():
                 }
             )
 
+            # Use the first origin when several are configured
             frontend_url = os.getenv(
                 "FRONTEND_URL",
                 "http://localhost:4200"
-            ).rstrip("/")
+            ).split(",")[0].strip().rstrip("/")
 
             reset_link = (
                 f"{frontend_url}/reset-password"

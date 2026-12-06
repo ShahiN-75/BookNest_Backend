@@ -2,10 +2,13 @@ from flask import Blueprint, jsonify, request
 from datetime import date, datetime, timedelta
 from calendar import monthrange
 import extensions
+import helpers
 from pymongo.errors import PyMongoError
 from decorators import admin_required
 
 admin_bp = Blueprint("admin", __name__)
+
+REVIEW_STATUSES = {"published", "hidden"}
 
 
 # Generate monthly room utilisation report
@@ -81,7 +84,7 @@ def get_room_utilisation():
                     status = booking["reservation"]["status"]
 
                     # Exclude cancelled and no-show bookings
-                    if status in ["cancelled", "no-show"]:
+                    if status in helpers.INACTIVE_BOOKING_STATUSES:
                         continue
 
                     stay = booking["reservation"]["stay"]
@@ -161,22 +164,106 @@ def admin_dashboard():
 
 
 # Admin: View all customer reviews
+# Optional filters: ?status=published|hidden, ?room_id=, ?rating=1-5 (repeatable),
+# ?q= keyword (title, comment, IDs), ?page=&per_page=
 @admin_bp.route("/api/v1.0/admin/reviews", methods=["GET"])
 @admin_required
 def admin_get_all_reviews():
 
+    args = request.args
+    query = {}
+
+    status = args.get("status")
+
+    if status:
+        if status not in REVIEW_STATUSES:
+            return jsonify({"message": "status must be published or hidden"}), 400
+        query["review_management.status"] = status
+
     try:
-        reviews = list(extensions.db.Reviews.find({}, {"_id": 0}))
+        room_id = helpers.parse_int_arg(args, "room_id")
+        ratings = [int(value) for value in helpers.get_multi_value(args, "rating")]
+    except (helpers.ValidationError, ValueError):
+        return jsonify({"message": "Invalid room_id or rating filter"}), 400
 
-        return jsonify({
-            "total_reviews": len(reviews),
-            "reviews": reviews
-        }), 200
+    if room_id is not None:
+        query["room_id"] = room_id
 
+    if ratings:
+        if any(rating not in (1, 2, 3, 4, 5) for rating in ratings):
+            return jsonify({"message": "rating must be between 1 and 5"}), 400
+        query["review_details.rating.overall"] = {"$in": ratings}
+
+    keyword = (args.get("q") or "").strip().lower()
+
+    try:
+        reviews = list(
+            extensions.db.Reviews.find(query, {"_id": 0})
+            .sort("review_management.created_at", -1)
+        )
     except PyMongoError:
         return jsonify({
             "message": "Database error while fetching reviews"
         }), 503
+
+    if keyword:
+        reviews = [
+            review for review in reviews
+            if keyword in " ".join([
+                str(review.get("review_id")), str(review.get("room_id")),
+                str(review.get("user_id")), str(review.get("booking_id")),
+                review["review_details"]["feedback"].get("title", ""),
+                review["review_details"]["feedback"].get("comment", "")
+            ]).lower()
+        ]
+
+    response = {
+        "total_reviews": len(reviews),
+        "reviews": reviews
+    }
+
+    if helpers.wants_pagination(args):
+        try:
+            page, per_page = helpers.parse_pagination(args)
+        except helpers.ValidationError as error:
+            return jsonify({"message": str(error)}), 400
+
+        paged = helpers.paginate_list(reviews, page, per_page)
+        response["reviews"] = paged.pop("items")
+        response.update(paged)
+
+    return jsonify(response), 200
+
+
+# Admin: Publish or hide a review (moderation without deleting it)
+@admin_bp.route("/api/v1.0/admin/reviews/<int:review_id>/status", methods=["PATCH"])
+@admin_required
+def admin_set_review_status(review_id):
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"message": "A JSON object is required"}), 400
+    status = data.get("status")
+
+    if status not in REVIEW_STATUSES:
+        return jsonify({"message": "status must be published or hidden"}), 400
+
+    try:
+        result = extensions.db.Reviews.update_one(
+            {"review_id": review_id},
+            {"$set": {"review_management.status": status}}
+        )
+    except PyMongoError:
+        return jsonify({"message": "Database error while updating review"}), 503
+
+    if result.matched_count == 0:
+        return jsonify({"message": "Review not found"}), 404
+
+    return jsonify({
+        "message": f"Review {status}",
+        "review_id": review_id,
+        "status": status
+    }), 200
 
 
 # Admin: Delete any customer review
