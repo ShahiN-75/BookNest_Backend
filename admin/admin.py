@@ -264,36 +264,3 @@ def admin_set_review_status(review_id):
         "review_id": review_id,
         "status": status
     }), 200
-
-
-# Admin: Delete any customer review
-@admin_bp.route("/api/v1.0/admin/reviews/<int:review_id>", methods=["DELETE"])
-@admin_required
-def admin_delete_review(review_id):
-
-    try:
-        # Check whether the review exists
-        review = extensions.db.Reviews.find_one({"review_id": review_id})
-
-        if review is None:
-            return jsonify({
-                "message": "Review not found"
-            }), 404
-
-        # Delete the selected review
-        result = extensions.db.Reviews.delete_one({"review_id": review_id})
-
-        if result.deleted_count == 0:
-            return jsonify({
-                "message": "Review could not be deleted"
-            }), 404
-
-        return jsonify({
-            "message": "Review deleted successfully by admin",
-            "review_id": review_id
-        }), 200
-
-    except PyMongoError:
-        return jsonify({
-            "message": "Database error while deleting review"
-        }), 503
